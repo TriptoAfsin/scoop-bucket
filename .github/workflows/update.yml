@@ -1,0 +1,146 @@
+# Keeps bucket/plugged.json on Plugged's latest release. Hourly (and on
+# demand, which Plugged's release workflow does when it has a token), it
+# fills in the manifest template from TriptoAfsin/plugged with the release's
+# version, URL and checksum. If that differs from the manifest here, it
+# installs it with Scoop on a Windows runner and commits it only when the
+# app installs, the `plugged` command runs, the Start menu shortcut exists and
+# it uninstalls cleanly. Needs no secrets.
+name: Update
+
+on:
+  schedule:
+    - cron: "40 * * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Plugged release tag (default: the latest)"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+env:
+  APP_REPO: TriptoAfsin/plugged
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.make.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make the manifest for the release
+        id: make
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$(gh release view -R "$APP_REPO" --json tagName --jq .tagName)}"
+          VERSION="${TAG#v}"
+          case "$VERSION" in *-*) echo "$TAG is a pre-release; the manifest stays as it is"; exit 0 ;; esac
+          ZIP="Plugged_${VERSION}_x64_portable.zip"
+          gh release download "$TAG" -R "$APP_REPO" -p SHA256SUMS.txt
+          HASH=$(awk -v f="$ZIP" '$2 == f || $2 == "*" f { print $1 }' SHA256SUMS.txt)
+          if [ ${#HASH} -ne 64 ]; then
+            echo "::error::$TAG has no $ZIP"
+            exit 1
+          fi
+          # The template on Plugged's main branch, so manifest fixes reach
+          # users without waiting for a release.
+          curl -fsSL "https://raw.githubusercontent.com/${APP_REPO}/main/packaging/scoop/plugged.json" -o template.json
+          URL="https://github.com/${APP_REPO}/releases/download/${TAG}/${ZIP}"
+          mkdir -p out
+          jq --indent 4 --arg v "$VERSION" --arg u "$URL" --arg h "$HASH" \
+            '.version = $v | .architecture."64bit".url = $u | .architecture."64bit".hash = $h' \
+            template.json > out/plugged.json
+          if [ -f bucket/plugged.json ] && cmp -s out/plugged.json bucket/plugged.json; then
+            echo "The manifest is already up to date for $VERSION"
+            exit 0
+          fi
+          [ -f bucket/plugged.json ] && diff -u bucket/plugged.json out/plugged.json || true
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - if: steps.make.outputs.version != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: manifest
+          path: out/plugged.json
+
+  test:
+    needs: check
+    if: needs.check.outputs.version != ''
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: manifest
+      - name: Install with Scoop and check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Runners are administrators; Scoop needs to be told that's fine.
+          Invoke-Expression "& {$(Invoke-RestMethod https://get.scoop.sh)} -RunAsAdmin"
+          $env:PATH = "$env:USERPROFILE\scoop\shims;$env:PATH"
+
+          scoop install .\plugged.json
+          if ($LASTEXITCODE -ne 0) { throw "scoop install failed" }
+
+          $got = (plugged --version | Out-String).Trim()
+          if ($got -ne "plugged $env:VERSION") { throw "plugged --version says '$got', expected 'plugged $env:VERSION'" }
+          plugged summary
+          if ($LASTEXITCODE -ne 0) { throw "plugged summary failed" }
+
+          $lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scoop Apps\Plugged.lnk"
+          if (-not (Test-Path $lnk)) { throw "No Start menu shortcut at $lnk" }
+
+          # The window: a runner without a usable GPU only gets a warning.
+          $exe = "$env:USERPROFILE\scoop\apps\plugged\current\plugged.exe"
+          $p = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 8
+          if ($p.HasExited) {
+            Write-Output "::warning::plugged.exe didn't stay open on this runner (exit $($p.ExitCode))"
+          } else {
+            Write-Output "plugged.exe is running"
+            Stop-Process -Id $p.Id -Force
+            Start-Sleep -Seconds 2
+          }
+
+          scoop uninstall plugged
+          if ($LASTEXITCODE -ne 0) { throw "scoop uninstall failed" }
+          if (Test-Path $lnk) { throw "The shortcut is still there after uninstall" }
+
+  commit:
+    needs: [check, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: manifest
+          path: out
+      - name: Commit the manifest
+        shell: bash
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p bucket
+          cp out/plugged.json bucket/plugged.json
+          git add bucket/plugged.json
+          if git diff --cached --quiet; then
+            echo "Nothing to commit"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "plugged: Update to version ${VERSION}"
+          git push origin HEAD
