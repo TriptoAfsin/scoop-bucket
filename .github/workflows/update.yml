@@ -53,7 +53,8 @@ jobs:
           fi
           # The template on Plugged's main branch, so manifest fixes reach
           # users without waiting for a release.
-          curl -fsSL "https://raw.githubusercontent.com/${APP_REPO}/main/packaging/scoop/plugged.json" -o template.json
+          # Through the API: raw.githubusercontent.com caches for minutes.
+          gh api -H "Accept: application/vnd.github.raw" "repos/${APP_REPO}/contents/packaging/scoop/plugged.json?ref=main" > template.json
           URL="https://github.com/${APP_REPO}/releases/download/${TAG}/${ZIP}"
           mkdir -p out
           jq --indent 4 --arg v "$VERSION" --arg u "$URL" --arg h "$HASH" \
