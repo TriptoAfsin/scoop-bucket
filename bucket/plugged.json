@@ -1,13 +1,13 @@
 {
-    "version": "0.3.2",
+    "version": "0.4.0",
     "description": "See what's plugged in, how it's connected, and whether it runs at full speed.",
     "homepage": "https://github.com/TriptoAfsin/plugged",
     "license": "AGPL-3.0-or-later",
     "notes": "Settings are kept in %APPDATA%\\Plugged, so updates keep them.",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/TriptoAfsin/plugged/releases/download/v0.3.2/Plugged_0.3.2_x64_portable.zip",
-            "hash": "9385a1e3b0b4b0375f59d5f3603f963c1b9ddd1ac120bcc0650462d3b7472e8a"
+            "url": "https://github.com/TriptoAfsin/plugged/releases/download/v0.4.0/Plugged_0.4.0_x64_portable.zip",
+            "hash": "4d005ba64cd2d4bbb787465c83c6e82b8428abaceab2890719bbfc152a562e7f"
         }
     },
     "extract_dir": "Plugged",
